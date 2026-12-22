@@ -1,0 +1,175 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VLN-CE · 失败案例</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1250px;background:#f2f5f6;color:#142d35;padding:28px;font:15px/1.55 system-ui,sans-serif}
+header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}
+h1,h2,p{margin:0} h1{font-size:25px} h2{font-size:19px}
+nav{margin:24px 0 16px}
+input,button,select{font:inherit;color:inherit;border:1px solid #c4d2d5;border-radius:7px;padding:7px 12px;background:white;min-width:0;max-width:100%}
+input[type=range]{width:100%;accent-color:#007769;margin:14px 0 5px;padding:0}
+button{cursor:pointer} button:hover{background:#edfafa} button:disabled{opacity:.45}
+a{color:#007769}
+main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px}
+section{background:white;border:1px solid #dae1e3;padding:20px;border-radius:12px;min-width:0}
+aside,.muted,small{color:#506971;font-size:14px}
+#scene{margin:6px 0 14px}
+#instruction{max-height:14em;overflow:auto;margin:12px 0 16px;overflow-wrap:anywhere}
+#detail{font-variant-numeric:tabular-nums;margin:15px 0}
+#chart{background:#f7fafa;border-radius:8px}
+svg{width:100%;display:block}
+.key:before{content:"";width:16px;height:3px;display:inline-block;vertical-align:middle;margin-right:6px;background:currentColor}
+#legend{font-weight:500;margin:8px 0 14px;font-size:14px}
+#notes{border-top:1px solid #dbe4e5;padding-top:14px}
+#reason{background:#fff1df;color:#8f4719;border-radius:5px;padding:4px 9px}
+#question{flex:1;min-width:145px}
+#stats{margin-top:5px}
+[hidden]{display:none!important}
+@media(max-width:840px){body{padding:14px}main{display:block}section{margin-bottom:14px}}
+</style>
+<header><div><h1 id="title"></h1><div class="muted" id="stats"></div><b id="scores"></b></div>
+<div class="line"><button id="lang"></button><a href="cases.csv" download="cases.csv">下载失败案例 CSV</a></div></header>
+<nav><select aria-label="失败类型" id="type"></select><select aria-label="场景" id="building"></select>
+<input type="search" id="question" placeholder="搜索 episode ID 或指令">
+<button id="prev">上一条</button><span id="count"></span><button id="next">下一条</button></nav>
+<p id="empty" hidden>没有符合条件的失败案例。</p>
+<main id="review">
+<section>
+<div class="line"><h2 id="episode"></h2><span id="reason"></span></div>
+<div class="muted" id="scene"></div>
+<svg id="chart" viewBox="0 0 600 365" aria-label="参考路径与实际轨迹"></svg>
+<div class="line" id="legend"><span class="key" style="color:#637d9b">参考路径</span>
+<span class="key" style="color:#007769">已行走轨迹</span><span class="key" style="color:#cc721f">本次预测</span>
+<span style="color:#b73352">◎ 目标</span></div>
+<div class="line"><button id="before">− 1</button><button id="after">+ 1</button>
+<button id="best">最近点</button><button id="end">终点</button><b id="step"></b></div>
+<input id="slider" type="range" min="0" aria-label="轨迹步数">
+<div id="status"></div><div class="muted" id="frames"></div>
+</section>
+<section>
+<h2>导航指令</h2><p id="instruction" lang="en"></p>
+<h2>距目标的可行路径长度</h2>
+<svg id="distance" viewBox="0 0 480 135" aria-label="各步的目标距离"></svg>
+<div id="detail"></div>
+<aside id="notes">浅绿色区域为距目标小于 3 米。进入这个范围后仍需发出 STOP 才算成功。每次预测最多执行 4 步，可能在两次决策之间经过目标区。轨迹图是水平投影，无法反映楼层或墙体遮挡。前进位移不足 1 厘米的次数仅供排查。</aside>
+</section>
+</main>
+<script id="data" type="application/json">__REPORT__</script>
+<script>
+const $ = id => document.getElementById(id), data = JSON.parse($('data').textContent);
+const zh=(new URLSearchParams(location.search).get('lang')||navigator.language).startsWith('zh');
+document.documentElement.lang=zh?'zh-CN':'en';
+$('lang').textContent=zh?'English':'ZH';
+$('lang').onclick=()=>location.search=zh?'?lang=en':'?lang=zh';
+document.querySelector('a').onclick=function(){
+  const columns=data.fields;
+  const cell=v=>'"'+String(v??'').replaceAll('"','""')+'"';
+  const rows=data.cases.map(c=>columns.map(k=>cell(c[k])).join(','));
+  const csv='\uFEFF'+[columns.join(','),...rows].join('\r\n');
+  this.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const url=this.href;
+  setTimeout(()=>URL.revokeObjectURL(url),15000);
+};
+if(!zh){
+  document.title='VLN-CE · Failure review';
+  const labels=['Previous','Next','Closest','End','No matching failures.'];
+  ['prev','next','best','end','empty'].forEach((id,i)=>$(id).textContent=labels[i]);
+  $('question').placeholder='Episode ID or instruction';
+  document.querySelector('a').textContent='Download CSV';
+  document.querySelectorAll('#legend span').forEach((el,i)=>el.textContent=['Reference','Executed','Predicted','◎ Goal'][i]);
+  document.querySelectorAll('section:last-child h2').forEach((el,i)=>el.textContent=['Instruction','Geodesic distance to goal'][i]);
+  $('notes').textContent='Green marks distances below 3 m. The agent must issue STOP inside this region. Up to four actions follow one prediction, so a visit may occur between decisions. The floor projection hides walls and height changes. Forward moves under 1 cm are a diagnostic signal.';
+}
+const names = zh ? {
+  stop_after_visit:'进入后在区外停车', stop_outside:'未进入，在区外停车',
+  no_progress_after_visit:'进入过，因无进展结束', no_progress_outside:'未进入，因无进展结束',
+  max_steps_after_visit:'进入过，达到步数上限', max_steps_outside:'未进入，达到步数上限',
+  unreachable:'目标不可达'
+} : {
+  stop_after_visit:'Stopped outside after a visit', stop_outside:'Stopped without a visit',
+  no_progress_after_visit:'No progress after a visit', no_progress_outside:'No progress without a visit',
+  max_steps_after_visit:'Step limit after a visit', max_steps_outside:'Step limit without a visit',
+  unreachable:'Unreachable goal'
+};
+const label = x => names[x] || x, meters = d => d == null ? (zh?'不可达':'Unreachable') : d.toFixed(2)+' m';
+const summary = data.complete ? (zh?'所选样本已完成':'Selected episodes complete') : (zh?'部分结果':'Partial results');
+$('title').textContent = data.task.toUpperCase()+'-CE  /  '+data.split+(zh?'  ·  失败案例':'  ·  Failure review');
+$('stats').textContent = data.policy+'  ·  '+summary+(zh?'  ·  完成 ':'  ·  Finished ')+data.finished+(zh?'  ·  失败 ':'  ·  Failed ')+data.cases.length+(zh?'  ·  运行错误 ':'  ·  Errors ')+data.errors;
+if(data.reported){
+  const metrics={success:'SR',spl:'SPL',oracle_success:'OSR',distance_to_goal:'NE',ndtw:'nDTW'};
+  $('scores').textContent=Object.entries(metrics).filter(([k])=>data.reported[k]!=null)
+    .map(([k,v])=>v+' '+data.reported[k].toFixed(2)+(k==='distance_to_goal'?' m':'%')).join('   ·   ');
+}
+$('type').add(new Option(zh?'全部失败类型':'All outcomes',''));
+Object.entries(data.counts).forEach(([k,v])=>$('type').add(new Option(label(k)+'  ('+v+')',k)));
+$('building').add(new Option(zh?'全部场景':'All scenes',''));
+[...new Set(data.cases.map(c=>c.scene))].sort().forEach(s=>$('building').add(new Option(s,s)));
+let items=[], n=0;
+function filter(){
+  const q=$('question').value.trim().toLowerCase();
+  items=data.cases.filter(c=>(!$('type').value||c.category===$('type').value)
+    &&(!$('building').value||c.scene===$('building').value)
+    &&(!q||c.episode_id===q||c.instruction.toLowerCase().includes(q)));
+  select(0);
+}
+function select(i){
+  n=i;
+  $('review').hidden=!items.length; $('empty').hidden=!!items.length;
+  $('prev').disabled=n<=0; $('next').disabled=n>=items.length-1;
+  $('count').textContent=(items.length?n+1:0)+' / '+items.length;
+  if(!items.length)return;
+  const c=items[n];
+  $('episode').textContent='Episode '+c.episode_id;
+  $('reason').textContent=label(c.category);
+  $('scene').textContent=c.scene+'  ·  '+c.stop_reason+'  ·  nDTW '+(c.ndtw??'—');
+  $('instruction').textContent=c.instruction;
+  $('instruction').scrollTop=0;
+  $('detail').textContent=zh?'起点 '+meters(c.start_m)+'  ·  最近 '+meters(c.closest_m)+'  ·  终点 '+meters(c.end_m)
+    +'。目标区内决策 '+c.decisions_inside+' 次，前进位移不足 1 cm 共 '+c.stationary_forwards+' 次。'
+    :'Start '+meters(c.start_m)+'  ·  Closest '+meters(c.closest_m)+'  ·  End '+meters(c.end_m)
+    +'. Decisions inside the goal region '+c.decisions_inside+'. Forward moves under 1 cm '+c.stationary_forwards+'.';
+  $('slider').max=c.steps; $('best').disabled=c.closest_step==null;
+  seek(c.closest_step??c.steps);
+}
+function seek(i){
+  const c=items[n], tr=c.trajectory;
+  i=Math.min(c.steps,Math.max(0,i)); $('slider').value=i;
+  const [x,y,yaw,distance,action]=tr[i];
+  const decision=c.decisions.filter(d=>d[0]<=i).pop();
+  $('step').textContent=(zh?'第 ':'Step ')+i+' / '+c.steps+(zh?' 步':'');
+  $('status').textContent=(action||'start')+(zh?'  ·  距目标 ':'  ·  Goal distance ')+meters(distance);
+  $('frames').textContent=decision?(zh?'第 ':'Prediction at step ')+decision[0]+(zh?' 步预测，输入帧 ':' · Input frames ')+decision[1].join(zh?'、':', '):'';
+  const points=[...c.reference,...tr,c.goal], xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
+  const lo=Math.min(...xs), hi=Math.max(...xs), bottom=Math.min(...ys), top=Math.max(...ys);
+  const scale=Math.min(540/Math.max(hi-lo,2),310/Math.max(top-bottom,2));
+  const X=t=>300+scale*(t-(lo+hi)/2), Y=t=>180-scale*(t-(bottom+top)/2);
+  const line=(ps,color,w,dash='')=>'<polyline fill="none" stroke="'+color+'" stroke-width="'+w+'" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="'+dash+'" points="'+ps.map(p=>X(p[0])+','+Y(p[1])).join(' ')+'"/>';
+  const dot=(p,color,r)=>'<circle cx="'+X(p[0])+'" cy="'+Y(p[1])+'" r="'+r+'" fill="'+color+'"/>';
+  let svg=line(c.reference,'#637d9b',3,'6 5')+line(tr,'#b7d8d4',2)+line(tr.slice(0,i+1),'#007769',4);
+  if(decision){
+    const [a,b,t]=tr[decision[0]];
+    svg+=line([[a,b],...decision[2].map(([f,l])=>[a+Math.cos(t)*f-Math.sin(t)*l,b+Math.sin(t)*f+Math.cos(t)*l])],'#cc721f',3);
+  }
+  svg+=dot(tr[0],'#112f3f',5)+dot(c.goal,'#b73352',9)+dot(c.goal,'white',5)+dot(c.goal,'#b73352',3);
+  svg+='<path transform="translate('+X(x)+' '+Y(y)+') rotate('+(-yaw*180/Math.PI)+')" d="M13 0 L-9 -8 L-5 0 L-9 8 Z" fill="#007769" stroke="white" stroke-width="1.6"/>';
+  $('chart').innerHTML=svg;
+  const max=Math.max(4,...tr.map(p=>p[3]??0)), u=j=>38+430*j/Math.max(c.steps,1), v=d=>110-94*d/max;
+  let path='',newPart=true;
+  tr.forEach((p,j)=>{if(p[3]==null){newPart=true;return;}path+=(newPart?'M':'L')+u(j)+' '+v(p[3]);newPart=false;});
+  $('distance').innerHTML='<rect x="38" y="'+v(3)+'" width="430" height="'+(110-v(3))+'" fill="#def5ec"/>'
+    +'<path d="'+path+'" stroke="#007769" stroke-width="2.5" fill="none"/>'
+    +'<path d="M'+u(i)+' 10V112" stroke="#cc721f" stroke-width="2"/>'
+    +'<g font-size="12" fill="#506971"><text y="14">'+max.toFixed(1)+'</text><text y="'+(v(3)+3)+'">3 m</text><text x="38" y="129">0</text><text x="468" y="129" text-anchor="end">'+c.steps+(zh?' 步':' steps')+'</text></g>';
+}
+['type','building','question'].forEach(id=>$(id).oninput=filter);
+$('prev').onclick=()=>select(n-1); $('next').onclick=()=>select(n+1);
+$('slider').oninput=e=>seek(+e.target.value); $('before').onclick=()=>seek(+$('slider').value-1);
+$('after').onclick=()=>seek(+$('slider').value+1); $('best').onclick=()=>seek(items[n].closest_step);
+$('end').onclick=()=>seek(items[n].steps); filter();
+</script>
+</html>

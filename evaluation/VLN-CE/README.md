@@ -213,8 +213,59 @@ scripts/launch_eval.sh --task rxr --num-episodes all --shards 4
   files. A score is a score of this evaluation's [protocol](#protocol): state its departures
   from the official one with it.
 - `--resume <run directory>` continues an interrupted run. `--help` lists every option.
+- The terminal and `run.log` show progress every 15 seconds. For a one-time check use
+  `"$HABITAT_PYTHON" scripts/progress.py <run directory>`. The ETA uses the last 100
+  completed episode durations and the active shard count. It excludes downtime between
+  attempts and can vary across scenes. Follow individual outcomes in a second terminal
+  with `tail -F <run directory>/shard-*.out`.
 - `--save-frames` keeps the frame of every step, see
   [Poses and frames of a run](#poses-and-frames-of-a-run).
+
+### Inspecting failed benchmark episodes
+
+After setup, choose a dedicated `VLNCE_OUTPUT_ROOT` for the release checkpoint.
+The wrapper below runs the tasks in sequence. It uses two shards on four GPUs by
+default. Set `SHARDS=1` for two GPUs. Use the same settings when resuming.
+
+```bash
+bash scripts/benchmark.sh plan
+bash scripts/benchmark.sh oracle        # four R2R episodes with the shortest-path oracle
+bash scripts/benchmark.sh quick         # 20 episodes per task, with RGB frames
+bash scripts/benchmark.sh full          # both val_unseen splits, poses and decisions
+```
+
+Run the same command again to resume unfinished episodes. A completed task is skipped.
+Append `r2r` or `rxr` to select a single task. Each task has a run directory under
+`$VLNCE_OUTPUT_ROOT/{quick,full}/{r2r,rxr}/`. Use a fresh root for a different model
+or an independent repeat. For a full score check `complete` in the run's
+`summary.json` and use its `reported` values.
+
+Each task also gets a `failures/index.html` report and `failures/cases.csv`.
+Copy the HTML file to a laptop and open it locally. It includes the instructions,
+reference routes, actual paths, predicted waypoints and distances to the goal.
+The floor projection omits walls and height. The distance plot uses the simulator's
+geodesic distance. The report contains dataset content, so keep it with your local data.
+
+Use `oracle_success` to find trajectories that entered the 3 m goal region but
+failed. If `decisions_inside` is zero, the goal region was visited between policy
+queries or at the last step. A `no_progress` termination reports unchanged distance.
+Inspect the frames and the count of forward steps with less than 1 cm planar
+displacement before drawing conclusions about collisions. Unreachable goals have
+their own category and remain in the benchmark scores. Errors and unfinished
+episodes are excluded from the failure list.
+
+```bash
+# Regenerate a partial or completed report. Append quick to select a quick run.
+bash scripts/benchmark.sh report rxr
+# Replace 1234 with an episode ID from the report.
+bash scripts/benchmark.sh replay rxr 1234
+```
+
+Replay writes `failures/<id>.mp4` with the instruction, actions and goal distance.
+It uses saved frames when available. For full runs it renders the recorded camera
+poses in Habitat on one GPU, without calling the policy again. For an existing
+run outside this folder structure, use `"$HABITAT_PYTHON" -m vlnce_eval.runner.failures RUN_DIR`
+or `"$HABITAT_PYTHON" scripts/replay_case.py RUN_DIR EPISODE_ID`.
 
 ## If a run fails
 

@@ -28,6 +28,8 @@
 # run").
 # The run stays in the foreground and uses the first GPUs of the machine: shard k has GPUs 2k
 # and 2k+1, or GPU k alone when it needs one (the oracle, or --share-gpu).
+# Progress and a rolling ETA go to the terminal and run.log every 15 seconds.
+# Per-episode details remain in shard-<k>.out.
 # --dry-run prints run.env and job.sh without writing or starting anything. It needs the
 # required variables set, but it does not look into the data root and starts no interpreter,
 # so it also works on a machine without the data. It reads the file of --episodes-file, to
@@ -356,7 +358,7 @@ save_frames_flag=""
 # the URL once /health is ready, stops the server on SIGTERM). Its own health wait equals the job
 # script's. A fresh bind receipt prevents another server on the same port from satisfying this
 # launch's readiness check.
-server_cmd="\"$PKG_ROOT/scripts/start_policy_server.sh\" \$server_gpu \$port --log-dir \"\$run_dir/_server\" --wait-s $SERVER_HEALTH_TIMEOUT_S \\
+server_cmd="\"$PKG_ROOT/scripts/start_policy_server.sh\" --foreground --gpu \"\$server_gpu\" --port \$port --log-dir \"\$run_dir/_server\" --wait-s $SERVER_HEALTH_TIMEOUT_S \\
         --checkpoint \"$checkpoint\" --seed-base $seed_base --python \"$server_python\""
 
 # The per-shard policy server (model runs only): started in the background, waited for on
@@ -364,6 +366,12 @@ server_cmd="\"$PKG_ROOT/scripts/start_policy_server.sh\" \$server_gpu \$port --l
 server_block() {
   cat <<EOF
     server_gpu=\$((sim_gpu + $((gpus_per_shard - 1))))
+    # Habitat uses logical indices. The server sets CUDA_VISIBLE_DEVICES itself,
+    # so pass the corresponding device from the current allocation's mask.
+    if [[ -n "\${CUDA_VISIBLE_DEVICES:-}" ]]; then
+      IFS=, read -ra devices <<< "\$CUDA_VISIBLE_DEVICES"
+      server_gpu=\${devices[server_gpu]}
+    fi
     rm -f "\$run_dir/_server/policy_server_\$port.ready.json"
     $server_cmd > "\$run_dir/server-shard-\$k.out" 2>&1 &
     server=\$!
@@ -514,6 +522,11 @@ $(if [[ "$policy" == model ]]; then server_block; fi)
   ) &
   pids+=(\$!)
 done
+# Keep the reporter outside the shard list and release its inherited lock descriptor.
+# The reporter never affects a shard's exit status or the aggregate score.
+echo "[vlnce] Episode logs: \$run_dir/shard-*.out"
+"$HABITAT_PYTHON" "$PKG_ROOT/scripts/progress.py" "\$run_dir" --follow 9>&- &
+reporter=\$!
 rc=0
 codes=""
 for ((k = 0; k < $shards; k++)); do
@@ -522,6 +535,8 @@ for ((k = 0; k < $shards; k++)); do
   codes+="\$shard_rc "
   [[ "\$shard_rc" == 0 ]] || { rc=1; explain_shard "\$k" "\$shard_rc"; }
 done
+kill -TERM "\$reporter" 2>/dev/null || true
+wait "\$reporter" 2>/dev/null || true
 echo "[vlnce] shard exit codes: \$codes"
 # --task lets the summary be written even when no shard got as far as protocol.json.
 "$HABITAT_PYTHON" -m vlnce_eval.runner.aggregate "\$run_dir" --expected-episodes $expected --task "$task" || rc=1
@@ -614,8 +629,14 @@ fi
 
 # Stop before anything is written when the machine has fewer GPUs than the layout needs.
 # Without nvidia-smi they are not counted: the launch says so and goes on.
+gpus_needed=$((shards * gpus_per_shard))
+if [[ -v CUDA_VISIBLE_DEVICES ]]; then
+  IFS=, read -ra devices <<< "$CUDA_VISIBLE_DEVICES"
+  if [[ "$CUDA_VISIBLE_DEVICES" == -1 ]] || (( ${#devices[@]} < gpus_needed )); then
+    fatal "$shards shards need $gpus_needed GPUs; CUDA_VISIBLE_DEVICES='$CUDA_VISIBLE_DEVICES'"
+  fi
+fi
 if command -v nvidia-smi >/dev/null 2>&1; then
-  gpus_needed=$((shards * gpus_per_shard))
   gpus_found="$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l)" || gpus_found=0
   if ((gpus_found < gpus_needed)); then
     hint="lower --shards"

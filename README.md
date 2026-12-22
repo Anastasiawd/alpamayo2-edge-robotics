@@ -39,6 +39,9 @@ passed on without its frames.
 [Fine-tuning for a humanoid](#fine-tuning-for-a-humanoid) is a sample of fine-tuning the
 checkpoint for the Unitree G1.
 
+[Fine-tuning on InternData VLN-CE](data/vlnce/README.md) trains the indoor waypoint policy
+directly on the original R2R, RxR and ScaleVLN recordings.
+
 ## Table of Contents
 
 - [Prerequisites](#prerequisites)
